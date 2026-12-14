@@ -1,0 +1,6 @@
+{
+  "name": "BYD ID Dashboard",
+  "render_readme": true,
+  "homeassistant": "2023.1.0",
+  "zip_release": false
+}
