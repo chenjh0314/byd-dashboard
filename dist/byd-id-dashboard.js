@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.0.0
+ * BYD ID Dashboard Card  v2.0.2
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.0.1';
+const CARD_VERSION = '2.0.2';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -556,8 +556,14 @@ class BydIdDashboardCard extends HTMLElement {
   }
 }
 
+// HA 里 type: custom:byd-id-dashboard 会解析为 <byd-id-dashboard> 元素，
+// 因此必须以此为正式注册名，否则卡片会一直转圈（元素找不到）。
+if (!customElements.get('byd-id-dashboard')) {
+  customElements.define('byd-id-dashboard', BydIdDashboardCard);
+}
+// 兼容旧标签名（预览页等直接引用 <byd-id-dashboard-card> 的场景）
 if (!customElements.get('byd-id-dashboard-card')) {
-  customElements.define('byd-id-dashboard-card', BydIdDashboardCard);
+  customElements.define('byd-id-dashboard-card', class extends BydIdDashboardCard {});
 }
 
 class BydIdDashboardEditor extends HTMLElement {
