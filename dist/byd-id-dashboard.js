@@ -1,0 +1,618 @@
+/* ============================================================
+ * BYD ID Dashboard Card  v2.0.0
+ * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
+ *
+ * 核心特性：
+ *  - 配置只需填车牌号（plate），卡片自动在 HA 里按 license_plate
+ *    找到对应车辆，拼出全部实体 ID —— 不用手写任何实体 ID
+ *  - 支持多车：plate 填数组，顶部出现切换按钮；单车自动隐藏
+ *  - 三栏：概览(Overview) / 车身充电(Body) / 空调健康(Climate)
+ *    每一项均来自 byd_china 实体，集成不提供的项不显示，无占位符
+ *
+ * 用法（YAML）：
+ *   type: custom:byd-id-dashboard
+ *   plate: 沪A12345
+ *   # 多车：plate: [沪A12345, 沪A67890]
+ * ============================================================ */
+
+const CARD_VERSION = '2.0.1';
+const SUFFIX_LICENSE = '_license_plate';
+
+class BydIdDashboardCard extends HTMLElement {
+  constructor() {
+    super();
+    this._hass = null;
+    this._config = {};
+    this._plates = [];
+    this._currentPlate = null;
+    this._root = null;
+  }
+
+  connectedCallback() {
+    if (!this._root) {
+      this._root = this.attachShadow({ mode: 'open' });
+      this._root.addEventListener('click', (e) => this._onClick(e));
+    }
+    this._render();
+  }
+
+  setConfig(config) {
+    if (!config.plate) {
+      throw new Error('请填写车牌号 plate，例如 plate: 沪A12345');
+    }
+    this._config = config;
+    this._plates = (Array.isArray(config.plate) ? config.plate : [config.plate])
+      .map((x) => String(x).trim())
+      .filter(Boolean);
+    if (!this._currentPlate || !this._plates.includes(this._currentPlate)) {
+      this._currentPlate = this._plates[0];
+    }
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  getCardSize() {
+    return 16;
+  }
+
+  static getStubConfig() {
+    return { plate: '沪A12345', title: '我的车' };
+  }
+
+  /* ---------- 工具 ---------- */
+
+  _norm(s) {
+    return String(s == null ? '' : s).replace(/\s/g, '').toUpperCase();
+  }
+
+  // 按车牌找到实体前缀，如 your_car_prefix_a12345
+  _findPrefix(plate) {
+    if (!this._hass || !this._hass.states) return null;
+    const target = this._norm(plate);
+    const ids = Object.keys(this._hass.states).filter(
+      (id) => id.startsWith('sensor.') && id.endsWith(SUFFIX_LICENSE)
+    );
+    for (const id of ids) {
+      if (this._norm(this._hass.states[id].state) === target) {
+        return id.slice('sensor.'.length, -SUFFIX_LICENSE.length);
+      }
+    }
+    const key = target.replace(/[^A-Z0-9]/g, '');
+    if (key.length >= 4) {
+      for (const id of ids) {
+        const prefix = id.slice('sensor.'.length, -SUFFIX_LICENSE.length);
+        if (this._norm(prefix).endsWith(key)) return prefix;
+      }
+    }
+    return null;
+  }
+
+  _e(p, suffix, domain = 'sensor') {
+    return this._hass && p ? this._hass.states[`${domain}.${p}_${suffix}`] : null;
+  }
+
+  _st(p, suffix, domain = 'sensor', def = '—') {
+    const e = this._e(p, suffix, domain);
+    if (!e || e.state == null || e.state === 'unknown' || e.state === 'unavailable') return def;
+    return e.state;
+  }
+
+  _attr(p, suffix, key, domain = 'sensor', def = '—') {
+    const e = this._e(p, suffix, domain);
+    if (!e || !e.attributes || e.attributes[key] == null) return def;
+    return e.attributes[key];
+  }
+
+  _num(p, suffix, def = 0) {
+    const v = parseFloat(this._st(p, suffix, 'sensor', ''));
+    return isNaN(v) ? def : v;
+  }
+
+  // 只在有真实值时生成一行信息；缺失项不渲染（无占位符）
+  _row(label, val) {
+    if (val == null || val === '' || val === '—' || val === 'unknown' || val === 'null') return '';
+    return `<div class="info-line"><span>${label}</span><b>${this._esc(val)}</b></div>`;
+  }
+
+  _relTime(iso) {
+    if (!iso || iso === '—') return '';
+    const t = Date.parse(iso);
+    if (isNaN(t)) return String(iso).slice(0, 16);
+    const d = Math.max(0, Date.now() - t) / 1000;
+    if (d < 60) return '刚刚';
+    if (d < 3600) return Math.floor(d / 60) + ' 分钟前';
+    if (d < 86400) return Math.floor(d / 3600) + ' 小时前';
+    return Math.floor(d / 86400) + ' 天前';
+  }
+
+  _isOpen(state) {
+    return /开|open/i.test(String(state));
+  }
+
+  _winText(state) {
+    const s = String(state);
+    if (/未配备/.test(s)) return '未配备';
+    return /开|open/i.test(s) ? '开' : '关';
+  }
+
+  _lockText(state) {
+    return /unlock|解锁/i.test(String(state)) ? '未锁' : '已锁';
+  }
+
+  _esc(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  /* ---------- 事件 ---------- */
+
+  _onClick(e) {
+    const el = e.target.closest('[data-action]');
+    if (!el || !this._hass) return;
+    const action = el.getAttribute('data-action');
+    const p = this._findPrefix(this._currentPlate);
+    if (!p) return;
+
+    if (action === 'switch') {
+      this._currentPlate = el.getAttribute('data-plate');
+      this._render();
+      return;
+    }
+    const map = {
+      lock: 'door_lock',
+      unlock: 'door_unlock',
+      windows: 'close_windows',
+      trunk: 'open_trunk',
+      ac_on: 'turn_on_a_c',
+      ac_off: 'turn_off_a_c',
+      find: 'find_car',
+      flash: 'flash_lights',
+    };
+    if (map[action]) {
+      const id = `button.${p}_${map[action]}`;
+      if (this._hass.states[id]) {
+        this._hass.callService('button', 'press', { entity_id: id });
+      }
+    }
+  }
+
+  /* ---------- 渲染 ---------- */
+
+  _render() {
+    if (!this._root || !this._hass) return;
+
+    const p = this._findPrefix(this._currentPlate);
+    const title = this._config.title || '我的车';
+
+    if (!p) {
+      this._root.innerHTML = `${this._style()}<ha-card><div class="missing">
+        <div class="missing-icon">🚗</div>
+        <div class="missing-title">未找到车牌「${this._esc(this._currentPlate)}」对应的车辆</div>
+        <div class="missing-sub">请确认 byd_china 集成已添加、车辆已连接，且车牌与集成里显示的一致。</div>
+        <div class="missing-sub">当前配置：plate: ${this._esc(this._plates.join(' / '))}</div>
+      </div></ha-card>`;
+      return;
+    }
+
+    /* ---- 核心数据（全部真实实体）---- */
+    const bat = Math.round(this._num(p, 'battery_level'));
+    const range = Math.round(this._num(p, 'ev_range'));
+    const odo = Math.round(this._num(p, 'odometer'));
+    const speed = Math.round(this._num(p, 'speed'));
+    const gear = this._st(p, 'power_gear');
+
+    const chargeState = this._st(p, 'charging_state');
+    const charging = /充电中|正在充电|charging/i.test(chargeState);
+    const powerNum = parseFloat(this._st(p, 'charging_power', 'sensor', ''));
+    const hasPower = !isNaN(powerNum) && powerNum > 0;
+    // 环形仪表：有充电功率显示 kW，否则显示真实电量%
+    const gaugeVal = hasPower ? powerNum.toFixed(1) : String(bat);
+    const gaugeUnit = hasPower ? 'kW' : '%';
+    const gaugeLabel = hasPower ? '实时充电功率' : '当前电量';
+    const gaugePct = hasPower ? Math.min(100, powerNum / 120 * 100) : bat;
+    const gaugeColor = hasPower ? '#ffca28' : '#4dd0e1';
+
+    const remain = this._remainText(p);
+    const loc = this._st(p, 'location', 'device_tracker');
+    const locText = /home/.test(loc) ? '在家' : (/not_home/.test(loc) ? '外出' : loc);
+    const lockState = this._st(p, 'door_locks', 'lock');
+    const updated = this._relTime(this._st(p, 'last_updated'));
+    const carType = this._st(p, 'car_type');
+    const color = this._st(p, 'exterior_color');
+    const brand = this._st(p, 'brand_channel');
+    const account = this._st(p, 'account_type');
+    const vin = this._st(p, 'vin');
+    const gpsTime = this._relTime(this._st(p, 'gps_last_updated'));
+
+    // 车辆图片：byd_china 把 URL 放在 state 里
+    const imgState = this._st(p, 'vehicle_image');
+    const imageUrl = /^https?:/.test(imgState) ? imgState : '';
+
+    /* ---- 能耗 ---- */
+    const e50 = this._st(p, 'recent_50km_avg_consumption_electric');
+    const eCum = this._st(p, 'cumulative_avg_consumption_electric');
+    const f50 = this._st(p, 'recent_50km_avg_consumption_fuel');
+    const fCum = this._st(p, 'cumulative_avg_consumption_fuel');
+    const comb50 = this._st(p, 'recent_50km_avg_consumption_combined');
+
+    /* ---- 车身：门窗锁 ---- */
+    const doors = [
+      ['左前', 'front_left_door'], ['右前', 'front_right_door'],
+      ['左后', 'rear_left_door'], ['右后', 'rear_right_door'],
+    ].map(([n, s]) => ({ n, v: this._st(p, s) }));
+    const wins = [
+      ['左前', 'front_left_window'], ['右前', 'front_right_window'],
+      ['左后', 'rear_left_window'], ['右后', 'rear_right_window'],
+    ].map(([n, s]) => ({ n, v: this._winText(this._st(p, s)) }));
+    const doorLocks = [
+      ['左前', 'front_left_door_lock'], ['右前', 'front_right_door_lock'],
+      ['左后', 'rear_left_door_lock'], ['右后', 'rear_right_door_lock'],
+    ].map(([n, s]) => ({ n, v: this._st(p, s) }));
+    const trunk = this._st(p, 'trunk');
+    const skylight = this._st(p, 'skylight');
+
+    /* ---- 空调（真实属性：温度无数据，用风量/循环/扫风/hvac_action）---- */
+    const cl = this._e(p, 'climate_control', 'climate');
+    const ca = (cl && cl.attributes) || {};
+    const climateState = cl ? cl.state : '';
+    const climateOn = /^(on|heat_cool|cool|heat|fan|dry)$/i.test(climateState);
+    const fan = ca.fan_mode;
+    const preset = ca.preset_mode;
+    const swing = ca.swing_mode;
+    const hvac = ca.hvac_action;
+
+    /* ---- 胎压 ---- */
+    const tires = [
+      ['左前', 'front_left_tire_pressure', 'front_left_tire_status'],
+      ['右前', 'front_right_tire_pressure', 'front_right_tire_status'],
+      ['左后', 'rear_left_tire_pressure', 'rear_left_tire_status'],
+      ['右后', 'rear_right_tire_pressure', 'rear_right_tire_status'],
+    ].map(([n, ps, ts]) => ({ n, v: this._st(p, ps), ok: /正常/.test(this._st(p, ts)) }));
+
+    /* ---- 系统健康 ---- */
+    const systems = [
+      ['ABS', 'abs_warning'], ['制动', 'braking_system'], ['稳定', 'esp'],
+      ['转向', 'steering_system'], ['动力', 'power_system'], ['电池', 'power_battery_status'],
+      ['充电', 'charging_system'], ['发动机', 'engine_status'], ['机油', 'oil_pressure_system'],
+      ['气囊', 'srs'], ['胎压', 'tire_pressure_system'], ['变速箱', 'ect'],
+    ].map(([n, s]) => ({ n, v: this._st(p, s) }));
+
+    /* ---- 顶部徽章（真实状态）---- */
+    const badges = [
+      { icon: '🔒', label: '车门', val: this._lockText(lockState), ok: !/未/.test(this._lockText(lockState)) },
+      { icon: '📦', label: '后备箱', val: this._isOpen(trunk) ? '打开' : '关闭', ok: !this._isOpen(trunk) },
+      { icon: '🪟', label: '天窗', val: this._isOpen(skylight) ? '打开' : '关闭', ok: !this._isOpen(skylight) },
+      { icon: '🔌', label: '充电', val: chargeState || '—', ok: true },
+      { icon: '⚙️', label: '动力', val: this._st(p, 'power_system'), ok: /正常/.test(this._st(p, 'power_system')) },
+      { icon: '🕐', label: '更新', val: updated || '—', ok: true },
+    ];
+
+    const switcher = this._plates.length > 1
+      ? `<div class="switcher">${this._plates.map((pl) =>
+          `<button class="sw ${pl === this._currentPlate ? 'active' : ''}" data-action="switch" data-plate="${this._esc(pl)}">${this._esc(pl)}</button>`
+        ).join('')}</div>`
+      : '';
+
+    this._root.innerHTML = `${this._style()}
+      <ha-card>
+        <div class="header">
+          <div class="title">🚗 ${this._esc(title)}</div>
+          ${switcher}
+        </div>
+
+        <div class="badges">
+          ${badges.map((b) => `<div class="badge ${b.ok ? '' : 'bad'}"><span>${b.icon}</span><b>${this._esc(b.val)}</b><small>${b.label}</small></div>`).join('')}
+        </div>
+
+        <div class="cols">
+
+          <!-- ============ 左：概览 ============ -->
+          <section class="col">
+            <h3>概览 · Overview</h3>
+            <div class="panel car-panel">
+              <div class="car-row">
+                ${imageUrl ? `<img class="car-img" src="${this._esc(imageUrl)}" alt="car">` : '<div class="car-img-ph">🚙</div>'}
+                <div class="car-meta">
+                  <div class="plate">${this._esc(this._currentPlate)}</div>
+                  <div class="car-sub">📍 ${this._esc(locText)} · ⚙️ ${this._esc(gear)}</div>
+                  <div class="car-sub">🎨 ${this._esc(color || '—')} · ${this._esc(brand || '—')}</div>
+                </div>
+              </div>
+              <div class="bat-row">
+                <div class="bat-bar"><i style="width:${bat}%"></i></div>
+                <div class="bat-pct">${bat}%</div>
+              </div>
+              <div class="car-foot">
+                <span>续航 <b>${range} km</b></span>
+                <span>车速 <b>${speed} km/h</b></span>
+                <span>里程 <b>${odo.toLocaleString()} km</b></span>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-h">能耗 · Consumption</div>
+              <div class="stat3">
+                <div><b>${e50}</b><small>近50km 电耗</small></div>
+                <div><b>${eCum}</b><small>累计电耗</small></div>
+                <div><b>${comb50}</b><small>近50km 综合</small></div>
+              </div>
+              <div class="e-bar"><i style="width:${Math.min(100, (parseFloat(e50) || 0) / 30 * 100)}%"></i></div>
+              <div class="mini-row">
+                <span>油耗 近50km <b>${f50}</b> L · 累计 <b>${fCum}</b> L</span>
+              </div>
+            </div>
+
+            <div class="panel info">
+              ${this._row('车型', carType)}
+              ${this._row('账号', account)}
+              ${this._row('GPS 更新', gpsTime)}
+              ${this._row('数据更新', updated)}
+            </div>
+          </section>
+
+          <!-- ============ 中：车身与充电 ============ -->
+          <section class="col">
+            <h3>车身 · Body & Charge</h3>
+            <div class="panel">
+              <div class="chip-row">
+                <span class="chip ${charging ? 'on' : ''}">${this._esc(chargeState || '未知')}</span>
+                <span class="chip">🔋 ${bat}%</span>
+              </div>
+              <div class="gauge-wrap">
+                <div class="gauge" style="--p:${gaugePct}%;--gc:${gaugeColor}"><div class="gauge-in">
+                  <b>${gaugeVal}</b><small>${gaugeUnit}</small>
+                </div></div>
+                <div class="gauge-label">${gaugeLabel}</div>
+              </div>
+              ${remain ? `<div class="two-tiles"><div class="tile"><div class="tile-h">⏱ 充电剩余</div><b>${remain}</b></div><div class="tile"><div class="tile-h">🛣️ 续航</div><b>${range} km</b></div></div>` : ''}
+              <div class="two-tiles">
+                <div class="tile"><div class="tile-h">🔌 充电系统</div><b>${this._esc(this._st(p, 'charging_system'))}</b></div>
+                <div class="tile"><div class="tile-h">🔋 动力电池</div><b>${this._esc(this._st(p, 'power_battery_status'))}</b></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-h">车门 · 车窗 · 门锁</div>
+              <div class="grid4">
+                ${doors.map((d) => `<div class="cell ${this._isOpen(d.v) ? 'warn' : ''}"><small>${d.n}门</small><b>${this._esc(d.v)}</b></div>`).join('')}
+              </div>
+              <div class="grid4">
+                ${wins.map((d) => `<div class="cell ${this._isOpen(d.v) ? 'warn' : ''}"><small>${d.n}窗</small><b>${this._esc(d.v)}</b></div>`).join('')}
+              </div>
+              <div class="grid4">
+                ${doorLocks.map((d) => `<div class="cell ${/未/.test(d.v) ? 'warn' : ''}"><small>${d.n}锁</small><b>${this._esc(d.v)}</b></div>`).join('')}
+              </div>
+              <div class="two-tiles tight">
+                <div class="tile"><div class="tile-h">📦 后备箱</div><b>${this._isOpen(trunk) ? '打开' : '关闭'}</b></div>
+                <div class="tile"><div class="tile-h">🪟 天窗</div><b>${this._isOpen(skylight) ? '打开' : '关闭'}</b></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-h">远程控制</div>
+              <div class="btn-grid">
+                <button data-action="lock" class="ctl green">🔒 锁车</button>
+                <button data-action="unlock" class="ctl orange">🔓 解锁</button>
+                <button data-action="windows" class="ctl blue">🪟 关窗</button>
+                <button data-action="trunk" class="ctl purple">📦 后备箱</button>
+                <button data-action="ac_on" class="ctl cyan">❄️ 开空调</button>
+                <button data-action="ac_off" class="ctl gray">🚫 关空调</button>
+                <button data-action="find" class="ctl red">📍 找车</button>
+                <button data-action="flash" class="ctl yellow">💡 闪灯</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============ 右：空调与健康 ============ -->
+          <section class="col">
+            <h3>空调 · Climate</h3>
+            <div class="panel">
+              <div class="chip-row"><span class="chip ${climateOn ? 'on' : ''}">空调 ${climateOn ? '开启' : '关闭'}</span></div>
+              <div class="two-tiles">
+                <div class="tile"><div class="tile-h">🌀 风量</div><b>${this._esc(fan || '—')}</b></div>
+                <div class="tile"><div class="tile-h">🔄 循环</div><b>${this._esc(preset || '—')}</b></div>
+              </div>
+              <div class="two-tiles">
+                <div class="tile"><div class="tile-h">🌬️ 扫风</div><b>${this._esc(swing || '—')}</b></div>
+                <div class="tile"><div class="tile-h">⚙️ 运行</div><b>${this._esc(hvac || '—')}</b></div>
+              </div>
+              <div class="btn-grid two">
+                <button data-action="ac_on" class="ctl cyan">❄️ 开空调</button>
+                <button data-action="ac_off" class="ctl gray">🚫 关空调</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-h">🛞 胎压 · kPa</div>
+              <div class="grid4">
+                ${tires.map((t) => `<div class="cell ${t.ok ? '' : 'warn'}"><small>${t.n}</small><b>${this._esc(t.v)}</b></div>`).join('')}
+              </div>
+              <div class="mini-row">胎压系统 <b>${this._esc(this._st(p, 'tire_pressure_system'))}</b></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-h">🩺 系统健康</div>
+              <div class="sys-grid">
+                ${systems.map((s) => `<div class="sys ${/正常/.test(s.v) ? '' : 'bad'}"><i></i><span>${s.n}</span><b>${this._esc(s.v)}</b></div>`).join('')}
+              </div>
+            </div>
+
+            <div class="panel info">
+              ${this._row('车牌', this._currentPlate)}
+              ${this._row('VIN', vin)}
+              ${this._row('车型', carType)}
+              ${this._row('颜色', color)}
+            </div>
+          </section>
+        </div>
+        <div class="foot">BYD ID Dashboard v${CARD_VERSION} · 车牌自动发现实体 · 数据源 byd_china</div>
+      </ha-card>`;
+  }
+
+  _remainText(p) {
+    const m = parseFloat(this._st(p, 'charge_remaining_minutes', 'sensor', ''));
+    const h = parseFloat(this._st(p, 'charge_remaining_hours', 'sensor', ''));
+    if (!isNaN(m)) return `${Math.round(m)} 分`;
+    if (!isNaN(h)) return `${h.toFixed(1)} 时`;
+    return '';
+  }
+
+  _style() {
+    return `<style>
+      :host{display:block}
+      ha-card{
+        display:block;padding:16px;color:#eaf7fb;
+        background:linear-gradient(135deg,#0d6a86 0%,#0a5872 45%,#083f54 100%);
+        border-radius:16px;font-family:var(--paper-font-body1_-_font-family,system-ui,sans-serif)
+      }
+      .header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+      .title{font-size:20px;font-weight:700;letter-spacing:.5px}
+      .switcher{display:flex;gap:6px;flex-wrap:wrap}
+      .sw{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#dff;
+        padding:5px 12px;border-radius:14px;font-size:12px;cursor:pointer}
+      .sw.active{background:#4dd0e1;color:#042b38;border-color:#4dd0e1;font-weight:700}
+      .badges{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+      .badge{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.10);
+        border:1px solid rgba(255,255,255,.14);border-radius:20px;padding:5px 11px;font-size:11px}
+      .badge b{font-size:12px;color:#fff}
+      .badge small{opacity:.72}
+      .badge.bad b{color:#ffb4b4}
+      .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+      .col h3{margin:0 0 10px;font-size:14px;font-weight:700;opacity:.9;letter-spacing:1px}
+      .panel{background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);
+        border-radius:14px;padding:12px;margin-bottom:12px}
+      .panel-h{font-size:12px;opacity:.85;margin-bottom:10px;font-weight:600}
+      .car-row{display:flex;align-items:center;gap:10px}
+      .car-img{width:104px;height:70px;object-fit:contain;flex:none}
+      .car-img-ph{width:104px;height:70px;display:flex;align-items:center;justify-content:center;font-size:46px;flex:none}
+      .plate{font-size:17px;font-weight:800;letter-spacing:1px}
+      .car-sub{font-size:11px;opacity:.85;margin-top:4px}
+      .bat-row{display:flex;align-items:center;gap:8px;margin:12px 0 8px}
+      .bat-bar{flex:1;height:10px;background:rgba(255,255,255,.15);border-radius:6px;overflow:hidden}
+      .bat-bar i{display:block;height:100%;background:linear-gradient(90deg,#43e97b,#38f9d7);border-radius:6px}
+      .bat-pct{font-weight:800;font-size:14px}
+      .car-foot{display:flex;justify-content:space-between;gap:4px;font-size:10px;opacity:.9}
+      .car-foot b{color:#fff;font-size:11px}
+      .stat3{display:flex;justify-content:space-between;text-align:center;margin-bottom:8px}
+      .stat3 div{display:flex;flex-direction:column}
+      .stat3 b{font-size:19px}
+      .stat3 small{font-size:10px;opacity:.75}
+      .e-bar{height:8px;background:rgba(255,255,255,.15);border-radius:5px;overflow:hidden;margin:8px 0}
+      .e-bar i{display:block;height:100%;background:linear-gradient(90deg,#4dd0e1,#1976d2);border-radius:5px}
+      .mini-row{margin-top:8px;font-size:10px;opacity:.9}
+      .mini-row b{color:#fff}
+      .info-line{display:flex;justify-content:space-between;gap:8px;font-size:11px;padding:4px 0;border-bottom:1px dashed rgba(255,255,255,.12)}
+      .info-line:last-child{border-bottom:none}
+      .info-line span{opacity:.72;flex:none}
+      .info-line b{text-align:right;font-weight:600;max-width:70%;overflow:hidden;text-overflow:ellipsis}
+      .chip-row{margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap}
+      .chip{display:inline-block;padding:4px 12px;border-radius:12px;background:rgba(255,255,255,.14);font-size:11px}
+      .chip.on{background:#ffb74d;color:#3a2600;font-weight:700}
+      .two-tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+      .two-tiles.tight{margin:8px 0 0}
+      .tile{background:rgba(0,0,0,.16);border-radius:10px;padding:9px;text-align:center}
+      .tile-h{font-size:10px;opacity:.8;margin-bottom:5px}
+      .tile b{font-size:15px}
+      .gauge-wrap{display:flex;flex-direction:column;align-items:center;margin:6px 0 12px}
+      .gauge{width:108px;height:108px;border-radius:50%;position:relative;
+        background:conic-gradient(var(--gc) 0 var(--p),rgba(255,255,255,.14) var(--p) 100%)}
+      .gauge-in{position:absolute;inset:11px;border-radius:50%;background:#0a4a61;
+        display:flex;flex-direction:column;align-items:center;justify-content:center}
+      .gauge-in b{font-size:24px}
+      .gauge-in small{font-size:11px;opacity:.8}
+      .gauge-label{font-size:10px;opacity:.7;margin-top:6px}
+      .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:6px}
+      .cell{background:rgba(0,0,0,.16);border-radius:8px;padding:6px 2px;text-align:center}
+      .cell small{display:block;font-size:9px;opacity:.7}
+      .cell b{display:block;font-size:10px;margin-top:3px}
+      .cell.warn b{color:#ffb4b4}
+      .sys-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+      .sys{display:flex;align-items:center;gap:5px;background:rgba(0,0,0,.16);
+        border-radius:8px;padding:6px;font-size:10px}
+      .sys i{width:6px;height:6px;border-radius:50%;background:#69f0ae;flex:none}
+      .sys.bad i{background:#ff8a80}
+      .sys span{opacity:.8;flex:none}
+      .sys b{font-weight:600;margin-left:auto;font-size:10px}
+      .sys.bad b{color:#ffb4b4}
+      .btn-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+      .btn-grid.two{grid-template-columns:1fr 1fr;margin-top:10px}
+      .ctl{border:none;border-radius:10px;padding:9px 4px;color:#07232e;font-size:11px;font-weight:700;
+        cursor:pointer;transition:transform .1s,filter .1s}
+      .ctl:hover{filter:brightness(1.12)}
+      .ctl:active{transform:scale(.95)}
+      .green{background:#69f0ae}.orange{background:#ffb74d}.blue{background:#64b5f6}
+      .purple{background:#ba68c8}.cyan{background:#4dd0e1}.gray{background:#b0bec5}
+      .red{background:#ff8a80}.yellow{background:#ffd54f}
+      .foot{margin-top:12px;text-align:center;font-size:10px;opacity:.55}
+      .missing{padding:40px 20px;text-align:center}
+      .missing-icon{font-size:52px}
+      .missing-title{font-size:17px;font-weight:700;margin:12px 0}
+      .missing-sub{font-size:12px;opacity:.8;margin:6px 0}
+      @media(max-width:900px){.cols{grid-template-columns:1fr}}
+    </style>`;
+  }
+}
+
+if (!customElements.get('byd-id-dashboard-card')) {
+  customElements.define('byd-id-dashboard-card', BydIdDashboardCard);
+}
+
+class BydIdDashboardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = { ...config };
+    if (!this._root) {
+      this._root = this.attachShadow({ mode: 'open' });
+      this._root.innerHTML = `<style>
+        .wrap{padding:12px;display:flex;flex-direction:column;gap:12px;color:var(--primary-text-color)}
+        label{font-size:13px;font-weight:600}
+        input,select{width:100%;box-sizing:border-box;padding:9px;border-radius:8px;
+          border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color)}
+        .hint{font-size:11px;opacity:.7;line-height:1.5}
+      </style>
+      <div class="wrap">
+        <label>车牌号（多车用英文逗号分隔）</label>
+        <input id="plate" placeholder="沪A12345,沪A67890">
+        <div class="hint">只填车牌号即可，卡片会自动在 HA 里找到这台车的全部实体。多车时顶部会出现切换按钮。</div>
+        <label>卡片标题</label>
+        <input id="title" placeholder="我的车">
+        <div class="hint">三栏数据全部来自 byd_china 真实实体：能耗、门窗锁、胎压、系统健康、空调风量/循环模式、8 个远程控制。集成不提供的项不显示。</div>
+      </div>`;
+      this._root.querySelector('#plate').addEventListener('input', (e) => {
+        const raw = e.target.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+        this._config.plate = raw.length > 1 ? raw : (raw[0] || '');
+        this._fire();
+      });
+      this._root.querySelector('#title').addEventListener('input', (e) => {
+        this._config.title = e.target.value;
+        this._fire();
+      });
+    }
+    const pl = this._config.plate;
+    this._root.querySelector('#plate').value = Array.isArray(pl) ? pl.join(',') : (pl || '');
+    this._root.querySelector('#title').value = this._config.title || '';
+  }
+
+  _fire() {
+    this.dispatchEvent(new CustomEvent('config-changed', {
+      detail: { config: this._config }, bubbles: true, composed: true,
+    }));
+  }
+}
+
+if (!customElements.get('byd-id-dashboard-editor')) {
+  customElements.define('byd-id-dashboard-editor', BydIdDashboardEditor);
+}
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: 'byd-id-dashboard',
+  name: 'BYD ID Dashboard',
+  description: '三栏 BYD 车辆仪表盘，只填车牌号自动发现实体（VW ID4 布局参考）',
+  preview: true,
+});
+
+console.info(`%c BYD ID Dashboard ${CARD_VERSION} %c loaded`,
+  'background:#0d6a86;color:#fff', '');
