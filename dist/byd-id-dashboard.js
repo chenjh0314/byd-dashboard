@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.0.3
+ * BYD ID Dashboard Card  v2.0.4
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.0.3';
+const CARD_VERSION = '2.0.4';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -60,7 +60,7 @@ class BydIdDashboardCard extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { plate: '沪A12345', title: '我的车' };
+    return { plate: '沪A12345', title: '我的车', amap_key: '', map_zoom: 15, map_coord: 'gcj02' };
   }
 
   /* ---------- 工具 ---------- */
@@ -352,6 +352,11 @@ class BydIdDashboardCard extends HTMLElement {
               ${this._row('GPS 更新', gpsTime)}
               ${this._row('数据更新', updated)}
             </div>
+
+            <div class="panel map-panel">
+              <div class="panel-h">📍 车辆位置 · Location</div>
+              ${this._mapHtml(p)}
+            </div>
           </section>
 
           <!-- ============ 中：车身与充电 ============ -->
@@ -461,6 +466,64 @@ class BydIdDashboardCard extends HTMLElement {
     return '';
   }
 
+  // 读取车辆经纬度：优先 device_tracker 的 latitude/longitude 属性，回退到 gps sensor
+  _mapPoint(p) {
+    if (!this._hass || !p) return null;
+    const trk = this._e(p, 'location', 'device_tracker');
+    let lat = trk && trk.attributes ? parseFloat(trk.attributes.latitude) : NaN;
+    let lng = trk && trk.attributes ? parseFloat(trk.attributes.longitude) : NaN;
+    if (isNaN(lat) || isNaN(lng)) {
+      lat = parseFloat(this._st(p, 'gps_latitude', 'sensor', ''));
+      lng = parseFloat(this._st(p, 'gps_longitude', 'sensor', ''));
+    }
+    if (isNaN(lat) || isNaN(lng) || Math.abs(lat) < 1 || Math.abs(lng) < 1) return null;
+    return { lat, lng };
+  }
+
+  // WGS-84 → GCJ-02（高德中国区使用 GCJ-02）。map_coord: wgs84 时启用
+  _toGcj02(lng, lat) {
+    const out = lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271;
+    if (out) return [lng, lat];
+    const a = 6378245.0, ee = 0.00669342162296594323;
+    let dLat = -100 + 2 * lng + 3 * lat + 0.2 * lat * lat + 0.1 * lng * lat + 0.2 * Math.sqrt(Math.abs(lng));
+    dLat += (20 * Math.sin(6 * lng * Math.PI) + 20 * Math.sin(2 * lng * Math.PI)) * 2 / 3;
+    dLat += (20 * Math.sin(lat * Math.PI) + 40 * Math.sin(lat / 3 * Math.PI)) * 2 / 3;
+    dLat += (160 * Math.sin(lat / 12 * Math.PI) + 320 * Math.sin(lat * Math.PI / 30)) * 2 / 3;
+    let dLng = 300 + lng + 2 * lat + 0.1 * lng * lng + 0.1 * lng * lat + 0.1 * Math.sqrt(Math.abs(lng));
+    dLng += (20 * Math.sin(6 * lng * Math.PI) + 20 * Math.sin(2 * lng * Math.PI)) * 2 / 3;
+    dLng += (20 * Math.sin(lng * Math.PI) + 40 * Math.sin(lng / 3 * Math.PI)) * 2 / 3;
+    dLng += (150 * Math.sin(lng / 12 * Math.PI) + 300 * Math.sin(lng / 30 * Math.PI)) * 2 / 3;
+    const radLat = lat / 180 * Math.PI;
+    let magic = Math.sin(radLat);
+    magic = 1 - ee * magic * magic;
+    const sqrtMagic = Math.sqrt(magic);
+    dLat = dLat * 180 / ((a * (1 - ee)) / (magic * sqrtMagic) * Math.PI);
+    dLng = dLng * 180 / (a / sqrtMagic * Math.cos(radLat) * Math.PI);
+    return [lng + dLng, lat + dLat];
+  }
+
+  // 高德地图面板：静态地图打点 + 点击跳转高德查看。key 由用户自己配置，代码不内置任何 key
+  _mapHtml(p) {
+    const key = String(this._config.amap_key || '').trim();
+    if (!key || /请在|apply|your[ _-]?key|占位/i.test(key)) {
+      return `<div class="map-empty" title="在卡片配置里填写高德开放平台的 Web 服务 Key 后显示">🗺️ 高德地图<br><small>配置 amap_key 后显示车辆位置</small></div>`;
+    }
+    const pt = this._mapPoint(p);
+    if (!pt) return `<div class="map-empty">🗺️ 暂无车辆位置数据</div>`;
+    let { lat, lng } = pt;
+    if (String(this._config.map_coord || '').toLowerCase() === 'wgs84') {
+      [lng, lat] = this._toGcj02(lng, lat);
+    }
+    const zoom = Math.max(3, Math.min(18, parseInt(this._config.map_zoom, 10) || 15));
+    const L = lng.toFixed(6), A = lat.toFixed(6);
+    const url = `https://restapi.amap.com/v3/staticmap?location=${L},${A}&zoom=${zoom}&size=340*180&markers=large,0x2196F3,A:${L},${A}&key=${encodeURIComponent(key)}`;
+    const jump = `https://uri.amap.com/marker?position=${L},${A}&name=${encodeURIComponent(this._currentPlate)}&src=byd-dashboard&coordinate=gaode&callnative=0`;
+    return `<a class="map-link" href="${this._esc(jump)}" target="_blank" rel="noopener" title="点击在高德地图中查看车辆位置">
+      <img class="map-img" src="${this._esc(url)}" alt="车辆位置地图">
+      <span class="map-tip">📍 ${A}, ${L} · 点击查看大图</span>
+    </a>`;
+  }
+
   _style() {
     return `<style>
       :host{display:block}
@@ -514,6 +577,14 @@ class BydIdDashboardCard extends HTMLElement {
       .info-line:last-child{border-bottom:none}
       .info-line span{opacity:.72;flex:0 0 auto}
       .info-line b{flex:1 1 0;text-align:right;font-weight:600;min-width:0}
+      .map-panel{text-align:center}
+      .map-empty{height:120px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+        gap:6px;background:rgba(0,0,0,.16);border-radius:10px;font-size:13px;opacity:.72}
+      .map-empty small{font-size:10px;opacity:.8}
+      .map-link{display:block;position:relative;border-radius:10px;overflow:hidden;text-decoration:none}
+      .map-img{display:block;width:100%;height:auto;border-radius:10px;min-height:120px;background:rgba(0,0,0,.16)}
+      .map-tip{position:absolute;left:0;right:0;bottom:0;padding:4px 6px;font-size:9px;
+        color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.65));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .chip-row{margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap}
       .chip{display:inline-block;padding:4px 12px;border-radius:12px;background:rgba(255,255,255,.14);font-size:11px}
       .chip.on{background:#ffb74d;color:#3a2600;font-weight:700}
@@ -591,6 +662,16 @@ class BydIdDashboardEditor extends HTMLElement {
         <label>卡片标题</label>
         <input id="title" placeholder="我的车">
         <div class="hint">三栏数据全部来自 byd_china 真实实体：能耗、门窗锁、胎压、系统健康、空调风量/循环模式、8 个远程控制。集成不提供的项不显示。</div>
+        <label>高德地图 Key（可选，仅用于显示车辆位置小地图）</label>
+        <input id="amap_key" placeholder="请在 高德开放平台 申请自己的 Web 服务 Key 并填这里">
+        <div class="hint">不填则地图区域显示提示，不影响其他功能。申请地址：console.amap.com → 应用管理 → 创建应用 → 添加 Key（服务平台选「Web服务」）。密钥只在你本机浏览器使用，请勿公开分享。</div>
+        <label>地图缩放级别（可选，默认 15）</label>
+        <input id="map_zoom" placeholder="15" type="number" min="3" max="18">
+        <label>坐标类型（可选）</label>
+        <select id="map_coord">
+          <option value="gcj02">GCJ-02（默认，高德中国区）</option>
+          <option value="wgs84">WGS-84（位置有偏移时选此项）</option>
+        </select>
       </div>`;
       this._root.querySelector('#plate').addEventListener('input', (e) => {
         const raw = e.target.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
@@ -601,10 +682,25 @@ class BydIdDashboardEditor extends HTMLElement {
         this._config.title = e.target.value;
         this._fire();
       });
+      this._root.querySelector('#amap_key').addEventListener('input', (e) => {
+        this._config.amap_key = e.target.value.trim();
+        this._fire();
+      });
+      this._root.querySelector('#map_zoom').addEventListener('input', (e) => {
+        this._config.map_zoom = e.target.value;
+        this._fire();
+      });
+      this._root.querySelector('#map_coord').addEventListener('change', (e) => {
+        this._config.map_coord = e.target.value;
+        this._fire();
+      });
     }
     const pl = this._config.plate;
     this._root.querySelector('#plate').value = Array.isArray(pl) ? pl.join(',') : (pl || '');
     this._root.querySelector('#title').value = this._config.title || '';
+    this._root.querySelector('#amap_key').value = this._config.amap_key || '';
+    this._root.querySelector('#map_zoom').value = this._config.map_zoom || '';
+    this._root.querySelector('#map_coord').value = this._config.map_coord || 'gcj02';
   }
 
   _fire() {
