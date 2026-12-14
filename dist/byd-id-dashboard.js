@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.0.2
+ * BYD ID Dashboard Card  v2.0.3
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.0.2';
+const CARD_VERSION = '2.0.3';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -115,7 +115,8 @@ class BydIdDashboardCard extends HTMLElement {
   // 只在有真实值时生成一行信息；缺失项不渲染（无占位符）
   _row(label, val) {
     if (val == null || val === '' || val === '—' || val === 'unknown' || val === 'null') return '';
-    return `<div class="info-line"><span>${label}</span><b>${this._esc(val)}</b></div>`;
+    const text = this._esc(val);
+    return `<div class="info-line"><span>${label}</span><b class="ellip" title="${text}">${text}</b></div>`;
   }
 
   _relTime(iso) {
@@ -316,9 +317,9 @@ class BydIdDashboardCard extends HTMLElement {
               <div class="car-row">
                 ${imageUrl ? `<img class="car-img" src="${this._esc(imageUrl)}" alt="car">` : '<div class="car-img-ph">🚙</div>'}
                 <div class="car-meta">
-                  <div class="plate">${this._esc(this._currentPlate)}</div>
-                  <div class="car-sub">📍 ${this._esc(locText)} · ⚙️ ${this._esc(gear)}</div>
-                  <div class="car-sub">🎨 ${this._esc(color || '—')} · ${this._esc(brand || '—')}</div>
+                  <div class="plate ellip" title="${this._esc(this._currentPlate)}">${this._esc(this._currentPlate)}</div>
+                  <div class="car-sub ellip" title="位置 ${this._esc(locText)} · 档位 ${this._esc(gear)}">📍 ${this._esc(locText)} · ⚙️ ${this._esc(gear)}</div>
+                  <div class="car-sub ellip" title="颜色 ${this._esc(color || '—')} · ${this._esc(brand || '—')}">🎨 ${this._esc(color || '—')} · ${this._esc(brand || '—')}</div>
                 </div>
               </div>
               <div class="bat-row">
@@ -480,21 +481,26 @@ class BydIdDashboardCard extends HTMLElement {
       .badge b{font-size:12px;color:#fff}
       .badge small{opacity:.72}
       .badge.bad b{color:#ffb4b4}
-      .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+      .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;width:100%}
+      .col{min-width:0;overflow:hidden}
       .col h3{margin:0 0 10px;font-size:14px;font-weight:700;opacity:.9;letter-spacing:1px}
       .panel{background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);
-        border-radius:14px;padding:12px;margin-bottom:12px}
+        border-radius:14px;padding:12px;margin-bottom:12px;min-width:0;overflow:hidden}
+      /* 长文本一律单行省略：阻止车型/VIN/颜色撑开列宽，鼠标悬停看全文 */
+      .ellip{display:block;min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .panel-h{font-size:12px;opacity:.85;margin-bottom:10px;font-weight:600}
-      .car-row{display:flex;align-items:center;gap:10px}
+      .car-row{display:flex;align-items:center;gap:10px;min-width:0}
       .car-img{width:104px;height:70px;object-fit:contain;flex:none}
       .car-img-ph{width:104px;height:70px;display:flex;align-items:center;justify-content:center;font-size:46px;flex:none}
+      .car-meta{flex:1 1 0;min-width:0;overflow:hidden}
       .plate{font-size:17px;font-weight:800;letter-spacing:1px}
       .car-sub{font-size:11px;opacity:.85;margin-top:4px}
       .bat-row{display:flex;align-items:center;gap:8px;margin:12px 0 8px}
       .bat-bar{flex:1;height:10px;background:rgba(255,255,255,.15);border-radius:6px;overflow:hidden}
       .bat-bar i{display:block;height:100%;background:linear-gradient(90deg,#43e97b,#38f9d7);border-radius:6px}
       .bat-pct{font-weight:800;font-size:14px}
-      .car-foot{display:flex;justify-content:space-between;gap:4px;font-size:10px;opacity:.9}
+      .car-foot{display:flex;justify-content:space-between;gap:4px;font-size:10px;opacity:.9;min-width:0}
+      .car-foot span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .car-foot b{color:#fff;font-size:11px}
       .stat3{display:flex;justify-content:space-between;text-align:center;margin-bottom:8px}
       .stat3 div{display:flex;flex-direction:column}
@@ -504,18 +510,18 @@ class BydIdDashboardCard extends HTMLElement {
       .e-bar i{display:block;height:100%;background:linear-gradient(90deg,#4dd0e1,#1976d2);border-radius:5px}
       .mini-row{margin-top:8px;font-size:10px;opacity:.9}
       .mini-row b{color:#fff}
-      .info-line{display:flex;justify-content:space-between;gap:8px;font-size:11px;padding:4px 0;border-bottom:1px dashed rgba(255,255,255,.12)}
+      .info-line{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:11px;padding:4px 0;border-bottom:1px dashed rgba(255,255,255,.12);min-width:0}
       .info-line:last-child{border-bottom:none}
-      .info-line span{opacity:.72;flex:none}
-      .info-line b{text-align:right;font-weight:600;max-width:70%;overflow:hidden;text-overflow:ellipsis}
+      .info-line span{opacity:.72;flex:0 0 auto}
+      .info-line b{flex:1 1 0;text-align:right;font-weight:600;min-width:0}
       .chip-row{margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap}
       .chip{display:inline-block;padding:4px 12px;border-radius:12px;background:rgba(255,255,255,.14);font-size:11px}
       .chip.on{background:#ffb74d;color:#3a2600;font-weight:700}
       .two-tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
       .two-tiles.tight{margin:8px 0 0}
-      .tile{background:rgba(0,0,0,.16);border-radius:10px;padding:9px;text-align:center}
+      .tile{background:rgba(0,0,0,.16);border-radius:10px;padding:9px;text-align:center;min-width:0;overflow:hidden}
       .tile-h{font-size:10px;opacity:.8;margin-bottom:5px}
-      .tile b{font-size:15px}
+      .tile b{font-size:15px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .gauge-wrap{display:flex;flex-direction:column;align-items:center;margin:6px 0 12px}
       .gauge{width:108px;height:108px;border-radius:50%;position:relative;
         background:conic-gradient(var(--gc) 0 var(--p),rgba(255,255,255,.14) var(--p) 100%)}
@@ -527,7 +533,7 @@ class BydIdDashboardCard extends HTMLElement {
       .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:6px}
       .cell{background:rgba(0,0,0,.16);border-radius:8px;padding:6px 2px;text-align:center}
       .cell small{display:block;font-size:9px;opacity:.7}
-      .cell b{display:block;font-size:10px;margin-top:3px}
+      .cell b{display:block;font-size:10px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .cell.warn b{color:#ffb4b4}
       .sys-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
       .sys{display:flex;align-items:center;gap:5px;background:rgba(0,0,0,.16);
@@ -535,7 +541,7 @@ class BydIdDashboardCard extends HTMLElement {
       .sys i{width:6px;height:6px;border-radius:50%;background:#69f0ae;flex:none}
       .sys.bad i{background:#ff8a80}
       .sys span{opacity:.8;flex:none}
-      .sys b{font-weight:600;margin-left:auto;font-size:10px}
+      .sys b{font-weight:600;margin-left:auto;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
       .sys.bad b{color:#ffb4b4}
       .btn-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
       .btn-grid.two{grid-template-columns:1fr 1fr;margin-top:10px}
