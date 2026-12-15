@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.1.0
+ * BYD ID Dashboard Card  v2.1.1
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.1.0';
+const CARD_VERSION = '2.1.1';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -601,11 +601,21 @@ class BydIdDashboardCard extends HTMLElement {
   }
 
   _remainText(p) {
+    // 剩余时间是两个实体：charge_remaining_hours（小时）+ charge_remaining_minutes（分钟）
+    // 例：hours=6、minutes=50 → "6 小时 50 分"；旧版只取 minutes 导致漏掉小时
     const m = parseFloat(this._st(p, 'charge_remaining_minutes', 'sensor', ''));
     const h = parseFloat(this._st(p, 'charge_remaining_hours', 'sensor', ''));
-    if (!isNaN(m)) return `${Math.round(m)} 分`;
-    if (!isNaN(h)) return `${h.toFixed(1)} 时`;
-    return '';
+    const hasM = !isNaN(m) && m >= 0;
+    const hasH = !isNaN(h) && h >= 0;
+    if (!hasM && !hasH) return '';
+    let hh = hasH ? Math.floor(h) : 0;
+    let mm = hasM ? Math.round(m) : 0;
+    // 分钟满 60 时进位到小时，避免出现 "6 小时 120 分"
+    if (mm >= 60) { hh += Math.floor(mm / 60); mm = mm % 60; }
+    if (hh > 0 && mm > 0) return `${hh} 小时 ${mm} 分`;
+    if (hh > 0) return `${hh} 小时`;
+    if (mm > 0) return `${mm} 分`;
+    return '0 分';
   }
 
   // 读取车辆经纬度：优先 device_tracker 的 latitude/longitude 属性，回退到 gps sensor
