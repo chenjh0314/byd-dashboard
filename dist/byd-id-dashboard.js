@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.0.9
+ * BYD ID Dashboard Card  v2.1.0
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.0.9';
+const CARD_VERSION = '2.1.0';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -26,7 +26,7 @@ class BydIdDashboardCard extends HTMLElement {
     this._plates = [];
     this._currentPlate = null;
     this._root = null;
-    this._climateMenu = null; // 当前展开的空调设置项：fan / preset / swing
+    this._acModal = null; // 开空调设置弹窗状态：{ plate, temp, fan, preset, swing }
     this._temps = {}; // 每辆车的设定温度（climate.temperature 读不回，本地记忆），key=prefix
   }
 
@@ -156,59 +156,91 @@ class BydIdDashboardCard extends HTMLElement {
     const el = e.target.closest('[data-action]');
     if (!el || !this._hass) return;
     const action = el.getAttribute('data-action');
+    if (action === 'ac_modal_noop') return; // 点弹窗内部空白不关闭
     const p = this._findPrefix(this._currentPlate);
     if (!p) return;
 
     if (action === 'switch') {
       this._currentPlate = el.getAttribute('data-plate');
-      this._climateMenu = null;
+      this._acModal = null;
       this._render();
       return;
     }
-    // 空调设定温度：本地记忆 + 下发 climate.set_temperature（17~33，步长1）
-    if (action === 'temp') {
-      const cidT = `climate.${p}_climate_control`;
-      const st = this._hass.states[cidT];
-      if (!st) return;
-      const min = Number(st.attributes.min_temp) || 17;
-      const max = Number(st.attributes.max_temp) || 33;
-      const step = Number(st.attributes.target_temp_step) || 1;
-      const cloud = Number(st.attributes.temperature);
-      const cur = (!isNaN(cloud) && cloud >= min && cloud <= max)
-        ? cloud : (this._temps[p] || 25);
+
+    /* ---- 开空调设置弹窗 ---- */
+    // 点开空调：先弹设置卡片（草稿值来自实体当前值），不立即下发
+    if (action === 'ac_open_modal') {
+      const st = this._hass.states[`climate.${p}_climate_control`];
+      const at = (st && st.attributes) || {};
+      const min = Number(at.min_temp) || 17, max = Number(at.max_temp) || 33;
+      const cloud = Number(at.temperature);
+      const curTemp = (!isNaN(cloud) && cloud >= min && cloud <= max) ? cloud : (this._temps[p] || 25);
+      this._acModal = {
+        plate: this._currentPlate,
+        temp: curTemp,
+        fan: at.fan_mode || '自动',
+        preset: at.preset_mode || '内循环',
+        swing: at.swing_mode || '10分钟',
+      };
+      this._render();
+      return;
+    }
+    // 关闭弹窗
+    if (action === 'ac_modal_close') {
+      this._acModal = null;
+      this._render();
+      return;
+    }
+    // 弹窗内改温度（仅改草稿）
+    if (action === 'ac_modal_temp') {
+      if (!this._acModal) return;
+      const st = this._hass.states[`climate.${p}_climate_control`];
+      const at = (st && st.attributes) || {};
+      const min = Number(at.min_temp) || 17, max = Number(at.max_temp) || 33;
+      const step = Number(at.target_temp_step) || 1;
       const delta = parseFloat(el.getAttribute('data-delta')) || 0;
-      const next = Math.max(min, Math.min(max, cur + delta * step));
-      this._temps[p] = next;
-      this._hass.callService('climate', 'set_temperature', { entity_id: cidT, temperature: next });
+      this._acModal.temp = Math.max(min, Math.min(max, this._acModal.temp + delta * step));
       this._render();
       return;
     }
-    // 空调设置：展开选项菜单 / 选择具体值
-    if (action === 'climenu') {
+    // 弹窗内选风量/循环/扫风（仅改草稿）
+    if (action === 'ac_modal_opt') {
+      if (!this._acModal) return;
       const which = el.getAttribute('data-which');
-      this._climateMenu = this._climateMenu === which ? null : which;
-      this._render();
-      return;
-    }
-    if (action === 'climset') {
-      const which = el.getAttribute('data-which');
-      const value = el.getAttribute('data-value');
-      const svc = { fan: 'set_fan_mode', preset: 'set_preset_mode', swing: 'set_swing_mode' }[which];
-      const key = { fan: 'fan_mode', preset: 'preset_mode', swing: 'swing_mode' }[which];
-      const cid = `climate.${p}_climate_control`;
-      if (svc && key && value && this._hass.states[cid]) {
-        this._hass.callService('climate', svc, { entity_id: cid, [key]: value });
+      if (['fan', 'preset', 'swing'].includes(which)) {
+        this._acModal[which] = el.getAttribute('data-value');
+        this._render();
       }
-      this._climateMenu = null;
+      return;
+    }
+    // 确认开启：一次性下发温度+风量+循环+扫风（set_temperature 带温度会自动开空调）
+    if (action === 'ac_modal_confirm') {
+      if (!this._acModal) return;
+      const cid = `climate.${p}_climate_control`;
+      if (this._hass.states[cid]) {
+        const t = this._acModal.temp;
+        this._temps[p] = t;
+        this._hass.callService('climate', 'set_temperature', { entity_id: cid, temperature: t });
+        // 其余三项稍发，避免同一次 OPENAIR 互相覆盖；用 optimistic 状态保持
+        const opts = [
+          ['set_fan_mode', 'fan_mode', this._acModal.fan],
+          ['set_preset_mode', 'preset_mode', this._acModal.preset],
+          ['set_swing_mode', 'swing_mode', this._acModal.swing],
+        ];
+        opts.forEach(([svc, key, val]) => {
+          if (val) this._hass.callService('climate', svc, { entity_id: cid, [key]: val });
+        });
+      }
+      this._acModal = null;
       this._render();
       return;
     }
+
     const map = {
       lock: 'door_lock',
       unlock: 'door_unlock',
       windows: 'close_windows',
       trunk: 'open_trunk',
-      ac_on: 'turn_on_a_c',
       ac_off: 'turn_off_a_c',
       find: 'find_car',
       flash: 'flash_lights',
@@ -322,25 +354,15 @@ class BydIdDashboardCard extends HTMLElement {
     const hasCloudTemp = !isNaN(cloudTemp) && cloudTemp >= tempMin && cloudTemp <= tempMax;
     const setTemp = hasCloudTemp ? cloudTemp : (this._temps[p] || 25);
 
-    // 空调设置项：从实体属性读取可选值，点击展开菜单调用对应 climate 服务
+    // 空调设置项：主面板只读显示当前值；修改统一在「开空调」弹窗里进行
     const climateFields = [
       { key: 'fan', label: '风量', icon: '🌀', cur: fan, opts: ca.fan_modes || [] },
       { key: 'preset', label: '循环', icon: '🔄', cur: preset, opts: ca.preset_modes || [] },
       { key: 'swing', label: '扫风', icon: '🌬️', cur: swing, opts: ca.swing_modes || [] },
     ];
-    const climateMenu = (which) => {
-      if (this._climateMenu !== which) return '';
-      const f = climateFields.find((x) => x.key === which);
-      if (!f || !f.opts.length) return `<div class="clim-menu">无可选项</div>`;
-      const btns = f.opts.map((v) => {
-        const on = String(v) === String(f.cur);
-        return `<button class="clim-opt ${on ? 'on' : ''}" data-action="climset" data-which="${f.key}" data-value="${this._esc(v)}">${this._esc(v)}</button>`;
-      }).join('');
-      return `<div class="clim-menu"><div class="clim-menu-t">选择${f.label}</div><div class="clim-opts">${btns}</div></div>`;
-    };
-    const climateTile = (f) => `<button class="tile clim-tile ${this._climateMenu === f.key ? 'open' : ''}" data-action="climenu" data-which="${f.key}" title="点击设置${f.label}">
-      <div class="tile-h">${f.icon} ${f.label} <span class="clim-caret">▾</span></div><b>${this._esc(f.cur || '—')}</b>
-    </button>${climateMenu(f.key)}`;
+    const climateTile = (f) => `<div class="tile" title="当前值（点开空调可修改）">
+      <div class="tile-h">${f.icon} ${f.label}</div><b>${this._esc(f.cur || '—')}</b>
+    </div>`;
 
     /* ---- 胎压 ---- */
     const tires = [
@@ -481,7 +503,7 @@ class BydIdDashboardCard extends HTMLElement {
                 <button data-action="unlock" class="ctl orange">🔓 解锁</button>
                 <button data-action="windows" class="ctl blue">🪟 关窗</button>
                 <button data-action="trunk" class="ctl purple">📦 后备箱</button>
-                <button data-action="ac_on" class="ctl cyan">❄️ 开空调</button>
+                <button data-action="ac_open_modal" class="ctl cyan">❄️ 开空调</button>
                 <button data-action="ac_off" class="ctl gray">🚫 关空调</button>
                 <button data-action="find" class="ctl red">📍 找车</button>
                 <button data-action="flash" class="ctl yellow">💡 闪灯</button>
@@ -493,11 +515,8 @@ class BydIdDashboardCard extends HTMLElement {
           <section class="col">
             <h3>空调 · Climate</h3>
             <div class="panel">
-              <div class="chip-row"><span class="chip ${climateOn ? 'on' : ''}">空调 ${climateOn ? '开启' : '关闭'}</span></div>
-              <div class="temp-row">
-                <button class="temp-btn" data-action="temp" data-delta="-1" title="温度 -${tempStep}°C">−</button>
+              <div class="temp-row readonly">
                 <div class="temp-val"><span class="temp-h">🌡️ 设定温度</span><b>${setTemp}°C</b></div>
-                <button class="temp-btn" data-action="temp" data-delta="1" title="温度 +${tempStep}°C">+</button>
               </div>
               <div class="two-tiles">
                 ${climateTile(climateFields[0])}
@@ -508,7 +527,7 @@ class BydIdDashboardCard extends HTMLElement {
                 <div class="tile"><div class="tile-h">⚙️ 运行</div><b title="原始状态：${this._esc(hvac || '—')}">${this._esc(hvacText || '—')}</b></div>
               </div>
               <div class="btn-grid two">
-                <button data-action="ac_on" class="ctl cyan">❄️ 开空调</button>
+                <button data-action="ac_open_modal" class="ctl cyan">❄️ 开空调</button>
                 <button data-action="ac_off" class="ctl gray">🚫 关空调</button>
               </div>
             </div>
@@ -537,10 +556,48 @@ class BydIdDashboardCard extends HTMLElement {
           </section>
         </div>
         <div class="foot">BYD ID Dashboard v${CARD_VERSION} · 车牌自动发现实体 · 数据源 byd_china</div>
-      </ha-card>`;
+      </ha-card>
+      ${this._acModalHtml()}`;
 
     // 静态地图失败回退：innerHTML 重建后重新绑定图片 error 事件
     this._wireMap();
+  }
+
+  /* 开空调设置弹窗：4 项设定先改草稿，点确认才一次性下发并开启远程空调 */
+  _acModalHtml() {
+    const m = this._acModal;
+    if (!m) return '';
+    const p = this._findPrefix(m.plate);
+    const st = this._hass && p ? this._hass.states[`climate.${p}_climate_control`] : null;
+    const at = (st && st.attributes) || {};
+    const min = Number(at.min_temp) || 17, max = Number(at.max_temp) || 33;
+    const step = Number(at.target_temp_step) || 1;
+    const optRow = (key, label, icon, cur, opts) => {
+      const btns = (opts || []).map((v) => `<button class="ac-opt ${String(v) === String(cur) ? 'on' : ''}" data-action="ac_modal_opt" data-which="${key}" data-value="${this._esc(v)}">${this._esc(v)}</button>`).join('');
+      return `<div class="ac-field"><div class="ac-field-h">${icon} ${label}</div><div class="ac-opts">${btns || '<span class="ac-na">—</span>'}</div></div>`;
+    };
+    return `<div class="ac-overlay" data-action="ac_modal_close">
+      <div class="ac-dialog" role="dialog" aria-label="开空调设置" data-action="ac_modal_noop">
+        <div class="ac-dialog-h"><span>❄️ 开空调 · 设置</span><button class="ac-x" data-action="ac_modal_close" title="关闭">✕</button></div>
+        <div class="ac-dialog-b">
+          <div class="ac-field"><div class="ac-field-h">🌡️ 设定温度</div>
+            <div class="ac-temp">
+              <button class="temp-btn" data-action="ac_modal_temp" data-delta="-1">−</button>
+              <b>${m.temp}°C</b>
+              <button class="temp-btn" data-action="ac_modal_temp" data-delta="1">+</button>
+            </div>
+          </div>
+          ${optRow('fan', '风量', '🌀', m.fan, at.fan_modes)}
+          ${optRow('preset', '循环', '🔄', m.preset, at.preset_modes)}
+          ${optRow('swing', '扫风', '🌬️', m.swing, at.swing_modes)}
+        </div>
+        <div class="ac-dialog-f">
+          <button class="ac-cancel" data-action="ac_modal_close">取消</button>
+          <button class="ac-confirm" data-action="ac_modal_confirm">✅ 开启空调</button>
+        </div>
+        <div class="ac-dialog-note">点「开启空调」后按以上设定下发到车机</div>
+      </div>
+    </div>`;
   }
 
   _remainText(p) {
@@ -741,6 +798,7 @@ class BydIdDashboardCard extends HTMLElement {
       .temp-val{flex:1;min-width:0;text-align:center}
       .temp-h{display:block;font-size:10px;opacity:.8}
       .temp-val b{display:block;font-size:17px;color:#4dd0e1}
+      .temp-row.readonly{justify-content:center;cursor:default}
       .two-tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
       .two-tiles.tight{margin:8px 0 0}
       .tile{background:rgba(0,0,0,.16);border-radius:10px;padding:9px;text-align:center;min-width:0;overflow:hidden}
@@ -795,6 +853,34 @@ class BydIdDashboardCard extends HTMLElement {
       .missing-title{font-size:17px;font-weight:700;margin:12px 0}
       .missing-sub{font-size:12px;opacity:.8;margin:6px 0}
       @media(max-width:900px){.cols{grid-template-columns:1fr}}
+      /* 开空调设置弹窗 */
+      .ac-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;
+        background:rgba(0,0,0,.62);padding:16px}
+      .ac-dialog{width:100%;max-width:330px;background:linear-gradient(160deg,#16323f,#0e2733);
+        border:1px solid rgba(77,208,225,.3);border-radius:16px;box-shadow:0 18px 60px rgba(0,0,0,.55);
+        color:#e8f6fa;font-family:inherit;overflow:hidden}
+      .ac-dialog-h{display:flex;align-items:center;justify-content:space-between;padding:13px 16px;
+        font-size:14px;font-weight:700;border-bottom:1px solid rgba(255,255,255,.1)}
+      .ac-x{border:none;background:transparent;color:inherit;font-size:16px;cursor:pointer;opacity:.7;padding:2px 6px}
+      .ac-x:hover{opacity:1}
+      .ac-dialog-b{padding:12px 16px}
+      .ac-field{margin-bottom:13px}
+      .ac-field-h{font-size:11px;opacity:.82;margin-bottom:6px}
+      .ac-temp{display:flex;align-items:center;justify-content:center;gap:18px}
+      .ac-temp b{font-size:24px;color:#4dd0e1;min-width:74px;text-align:center}
+      .ac-opts{display:flex;flex-wrap:wrap;gap:6px}
+      .ac-opt{padding:6px 11px;border:1px solid rgba(255,255,255,.16);border-radius:9px;
+        background:rgba(255,255,255,.06);color:inherit;font-size:11px;cursor:pointer;font-family:inherit;transition:all .15s}
+      .ac-opt:hover{background:rgba(77,208,225,.18)}
+      .ac-opt.on{background:#4dd0e1;color:#06232c;border-color:#4dd0e1;font-weight:700}
+      .ac-na{font-size:11px;opacity:.5}
+      .ac-dialog-f{display:grid;grid-template-columns:1fr 1.4fr;gap:8px;padding:0 16px 8px}
+      .ac-cancel,.ac-confirm{border:none;border-radius:10px;padding:11px;font-size:13px;font-weight:700;
+        cursor:pointer;font-family:inherit}
+      .ac-cancel{background:rgba(255,255,255,.12);color:inherit}
+      .ac-confirm{background:#4dd0e1;color:#06232c}
+      .ac-confirm:hover{filter:brightness(1.08)}
+      .ac-dialog-note{text-align:center;font-size:9px;opacity:.55;padding:0 16px 12px}
     </style>`;
   }
 }
