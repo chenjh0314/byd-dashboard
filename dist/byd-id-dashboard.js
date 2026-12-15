@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.0.8
+ * BYD ID Dashboard Card  v2.0.9
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.0.8';
+const CARD_VERSION = '2.0.9';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -27,6 +27,7 @@ class BydIdDashboardCard extends HTMLElement {
     this._currentPlate = null;
     this._root = null;
     this._climateMenu = null; // 当前展开的空调设置项：fan / preset / swing
+    this._temps = {}; // 每辆车的设定温度（climate.temperature 读不回，本地记忆），key=prefix
   }
 
   connectedCallback() {
@@ -164,6 +165,24 @@ class BydIdDashboardCard extends HTMLElement {
       this._render();
       return;
     }
+    // 空调设定温度：本地记忆 + 下发 climate.set_temperature（17~33，步长1）
+    if (action === 'temp') {
+      const cidT = `climate.${p}_climate_control`;
+      const st = this._hass.states[cidT];
+      if (!st) return;
+      const min = Number(st.attributes.min_temp) || 17;
+      const max = Number(st.attributes.max_temp) || 33;
+      const step = Number(st.attributes.target_temp_step) || 1;
+      const cloud = Number(st.attributes.temperature);
+      const cur = (!isNaN(cloud) && cloud >= min && cloud <= max)
+        ? cloud : (this._temps[p] || 25);
+      const delta = parseFloat(el.getAttribute('data-delta')) || 0;
+      const next = Math.max(min, Math.min(max, cur + delta * step));
+      this._temps[p] = next;
+      this._hass.callService('climate', 'set_temperature', { entity_id: cidT, temperature: next });
+      this._render();
+      return;
+    }
     // 空调设置：展开选项菜单 / 选择具体值
     if (action === 'climenu') {
       const which = el.getAttribute('data-which');
@@ -293,6 +312,15 @@ class BydIdDashboardCard extends HTMLElement {
       dry: '除湿中', auto: '自动', unknown: '未知'
     }[String(hvac || '').toLowerCase()] || hvac;
     const cid = `climate.${p}_climate_control`;
+
+    // 设定温度：byd_china 的 climate.temperature 常为 null（读不回），
+    // 优先用实体真实值，否则用本地按车记忆的设定值，默认 25°C；范围 17~33，步长 1
+    const tempMin = Number(ca.min_temp) || 17;
+    const tempMax = Number(ca.max_temp) || 33;
+    const tempStep = Number(ca.target_temp_step) || 1;
+    const cloudTemp = Number(ca.temperature);
+    const hasCloudTemp = !isNaN(cloudTemp) && cloudTemp >= tempMin && cloudTemp <= tempMax;
+    const setTemp = hasCloudTemp ? cloudTemp : (this._temps[p] || 25);
 
     // 空调设置项：从实体属性读取可选值，点击展开菜单调用对应 climate 服务
     const climateFields = [
@@ -466,6 +494,11 @@ class BydIdDashboardCard extends HTMLElement {
             <h3>空调 · Climate</h3>
             <div class="panel">
               <div class="chip-row"><span class="chip ${climateOn ? 'on' : ''}">空调 ${climateOn ? '开启' : '关闭'}</span></div>
+              <div class="temp-row">
+                <button class="temp-btn" data-action="temp" data-delta="-1" title="温度 -${tempStep}°C">−</button>
+                <div class="temp-val"><span class="temp-h">🌡️ 设定温度</span><b>${setTemp}°C</b></div>
+                <button class="temp-btn" data-action="temp" data-delta="1" title="温度 +${tempStep}°C">+</button>
+              </div>
               <div class="two-tiles">
                 ${climateTile(climateFields[0])}
                 ${climateTile(climateFields[1])}
@@ -701,6 +734,13 @@ class BydIdDashboardCard extends HTMLElement {
       .chip-row{margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap}
       .chip{display:inline-block;padding:4px 12px;border-radius:12px;background:rgba(255,255,255,.14);font-size:11px}
       .chip.on{background:#ffb74d;color:#3a2600;font-weight:700}
+      .temp-row{display:flex;align-items:center;gap:8px;margin-bottom:10px;background:rgba(0,0,0,.16);border-radius:10px;padding:7px 9px}
+      .temp-btn{flex:none;width:30px;height:30px;border:1px solid rgba(77,208,225,.4);border-radius:8px;background:rgba(77,208,225,.12);
+        color:inherit;font-size:18px;line-height:1;cursor:pointer;font-family:inherit;transition:background .15s}
+      .temp-btn:hover{background:rgba(77,208,225,.3)}
+      .temp-val{flex:1;min-width:0;text-align:center}
+      .temp-h{display:block;font-size:10px;opacity:.8}
+      .temp-val b{display:block;font-size:17px;color:#4dd0e1}
       .two-tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
       .two-tiles.tight{margin:8px 0 0}
       .tile{background:rgba(0,0,0,.16);border-radius:10px;padding:9px;text-align:center;min-width:0;overflow:hidden}
