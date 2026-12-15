@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.0.6
+ * BYD ID Dashboard Card  v2.0.7
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.0.6';
+const CARD_VERSION = '2.0.7';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -26,6 +26,7 @@ class BydIdDashboardCard extends HTMLElement {
     this._plates = [];
     this._currentPlate = null;
     this._root = null;
+    this._climateMenu = null; // 当前展开的空调设置项：fan / preset / swing
   }
 
   connectedCallback() {
@@ -159,6 +160,27 @@ class BydIdDashboardCard extends HTMLElement {
 
     if (action === 'switch') {
       this._currentPlate = el.getAttribute('data-plate');
+      this._climateMenu = null;
+      this._render();
+      return;
+    }
+    // 空调设置：展开选项菜单 / 选择具体值
+    if (action === 'climenu') {
+      const which = el.getAttribute('data-which');
+      this._climateMenu = this._climateMenu === which ? null : which;
+      this._render();
+      return;
+    }
+    if (action === 'climset') {
+      const which = el.getAttribute('data-which');
+      const value = el.getAttribute('data-value');
+      const svc = { fan: 'set_fan_mode', preset: 'set_preset_mode', swing: 'set_swing_mode' }[which];
+      const key = { fan: 'fan_mode', preset: 'preset_mode', swing: 'swing_mode' }[which];
+      const cid = `climate.${p}_climate_control`;
+      if (svc && key && value && this._hass.states[cid]) {
+        this._hass.callService('climate', svc, { entity_id: cid, [key]: value });
+      }
+      this._climateMenu = null;
       this._render();
       return;
     }
@@ -264,6 +286,27 @@ class BydIdDashboardCard extends HTMLElement {
     const preset = ca.preset_mode;
     const swing = ca.swing_mode;
     const hvac = ca.hvac_action;
+    const cid = `climate.${p}_climate_control`;
+
+    // 空调设置项：从实体属性读取可选值，点击展开菜单调用对应 climate 服务
+    const climateFields = [
+      { key: 'fan', label: '风量', icon: '🌀', cur: fan, opts: ca.fan_modes || [] },
+      { key: 'preset', label: '循环', icon: '🔄', cur: preset, opts: ca.preset_modes || [] },
+      { key: 'swing', label: '扫风', icon: '🌬️', cur: swing, opts: ca.swing_modes || [] },
+    ];
+    const climateMenu = (which) => {
+      if (this._climateMenu !== which) return '';
+      const f = climateFields.find((x) => x.key === which);
+      if (!f || !f.opts.length) return `<div class="clim-menu">无可选项</div>`;
+      const btns = f.opts.map((v) => {
+        const on = String(v) === String(f.cur);
+        return `<button class="clim-opt ${on ? 'on' : ''}" data-action="climset" data-which="${f.key}" data-value="${this._esc(v)}">${this._esc(v)}</button>`;
+      }).join('');
+      return `<div class="clim-menu"><div class="clim-menu-t">选择${f.label}</div><div class="clim-opts">${btns}</div></div>`;
+    };
+    const climateTile = (f) => `<button class="tile clim-tile ${this._climateMenu === f.key ? 'open' : ''}" data-action="climenu" data-which="${f.key}" title="点击设置${f.label}">
+      <div class="tile-h">${f.icon} ${f.label} <span class="clim-caret">▾</span></div><b>${this._esc(f.cur || '—')}</b>
+    </button>${climateMenu(f.key)}`;
 
     /* ---- 胎压 ---- */
     const tires = [
@@ -418,11 +461,11 @@ class BydIdDashboardCard extends HTMLElement {
             <div class="panel">
               <div class="chip-row"><span class="chip ${climateOn ? 'on' : ''}">空调 ${climateOn ? '开启' : '关闭'}</span></div>
               <div class="two-tiles">
-                <div class="tile"><div class="tile-h">🌀 风量</div><b>${this._esc(fan || '—')}</b></div>
-                <div class="tile"><div class="tile-h">🔄 循环</div><b>${this._esc(preset || '—')}</b></div>
+                ${climateTile(climateFields[0])}
+                ${climateTile(climateFields[1])}
               </div>
               <div class="two-tiles">
-                <div class="tile"><div class="tile-h">🌬️ 扫风</div><b>${this._esc(swing || '—')}</b></div>
+                ${climateTile(climateFields[2])}
                 <div class="tile"><div class="tile-h">⚙️ 运行</div><b>${this._esc(hvac || '—')}</b></div>
               </div>
               <div class="btn-grid two">
@@ -657,6 +700,19 @@ class BydIdDashboardCard extends HTMLElement {
       .tile{background:rgba(0,0,0,.16);border-radius:10px;padding:9px;text-align:center;min-width:0;overflow:hidden}
       .tile-h{font-size:10px;opacity:.8;margin-bottom:5px}
       .tile b{font-size:15px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .clim-tile{cursor:pointer;border:1px solid rgba(255,255,255,.1);font-family:inherit;color:inherit;transition:background .15s,border-color .15s}
+      .clim-tile:hover{background:rgba(77,208,225,.14);border-color:rgba(77,208,225,.45)}
+      .clim-tile.open{background:rgba(77,208,225,.2);border-color:#4dd0e1}
+      .clim-caret{font-size:8px;opacity:.7;margin-left:2px}
+      .clim-tile.open .clim-caret{transform:rotate(180deg);display:inline-block}
+      .clim-menu{grid-column:1 / -1;background:rgba(0,0,0,.24);border:1px solid rgba(77,208,225,.28);
+        border-radius:10px;padding:8px;margin:-2px 0 8px}
+      .clim-menu-t{font-size:10px;opacity:.8;margin-bottom:6px;text-align:left}
+      .clim-opts{display:flex;flex-wrap:wrap;gap:5px}
+      .clim-opt{cursor:pointer;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);
+        color:inherit;border-radius:7px;padding:5px 9px;font-size:11px;font-family:inherit}
+      .clim-opt:hover{background:rgba(255,255,255,.18)}
+      .clim-opt.on{background:#4dd0e1;color:#042b38;border-color:#4dd0e1;font-weight:700}
       .gauge-wrap{display:flex;flex-direction:column;align-items:center;margin:6px 0 12px}
       .gauge{width:108px;height:108px;border-radius:50%;position:relative;
         background:conic-gradient(var(--gc) 0 var(--p),rgba(255,255,255,.14) var(--p) 100%)}
