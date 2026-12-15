@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.1.1';
+const CARD_VERSION = '2.1.2';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -310,7 +310,11 @@ class BydIdDashboardCard extends HTMLElement {
     const eCum = this._st(p, 'cumulative_avg_consumption_electric');
     const f50 = this._st(p, 'recent_50km_avg_consumption_fuel');
     const fCum = this._st(p, 'cumulative_avg_consumption_fuel');
-    const comb50 = this._st(p, 'recent_50km_avg_consumption_combined');
+    // 纯电/混动判断：车型含 DM/PHEV/HEV/混动 或有油耗/HEV里程数据视为混动，否则纯电
+    const isHybrid = /DM|DM-i|PHEV|HEV|混动|插混/i.test(carType)
+      || (parseFloat(f50) > 0) || (parseFloat(fCum) > 0)
+      || (parseFloat(this._st(p, 'fuel_level')) > 0)
+      || (parseFloat(this._st(p, 'hev_mileage')) > 0);
 
     /* ---- 车身：门窗锁 ---- */
     const doors = [
@@ -411,7 +415,7 @@ class BydIdDashboardCard extends HTMLElement {
 
           <!-- ============ 左：概览 ============ -->
           <section class="col">
-            <h3>概览 · Overview</h3>
+            <h3>概览</h3>
             <div class="panel car-panel">
               <div class="car-row">
                 ${imageUrl ? `<img class="car-img" src="${this._esc(imageUrl)}" alt="car">` : '<div class="car-img-ph">🚙</div>'}
@@ -433,16 +437,13 @@ class BydIdDashboardCard extends HTMLElement {
             </div>
 
             <div class="panel">
-              <div class="panel-h">能耗 · Consumption</div>
+              <div class="panel-h">能耗</div>
               <div class="stat3">
                 <div><b>${e50}</b><small>近50km 电耗</small></div>
                 <div><b>${eCum}</b><small>累计电耗</small></div>
-                <div><b>${comb50}</b><small>近50km 综合</small></div>
               </div>
               <div class="e-bar"><i style="width:${Math.min(100, (parseFloat(e50) || 0) / 30 * 100)}%"></i></div>
-              <div class="mini-row">
-                <span>油耗 近50km <b>${f50}</b> L · 累计 <b>${fCum}</b> L</span>
-              </div>
+              ${isHybrid ? `<div class="mini-row"><span>油耗 近50km <b>${f50}</b> L · 累计 <b>${fCum}</b> L</span></div>` : ''}
             </div>
 
             <div class="panel info">
@@ -453,14 +454,14 @@ class BydIdDashboardCard extends HTMLElement {
             </div>
 
             <div class="panel map-panel">
-              <div class="panel-h">📍 车辆位置 · Location</div>
+              <div class="panel-h">📍 车辆位置</div>
               ${this._mapHtml(p)}
             </div>
           </section>
 
           <!-- ============ 中：车身与充电 ============ -->
           <section class="col">
-            <h3>车身 · Body & Charge</h3>
+            <h3>车身与充电</h3>
             <div class="panel">
               <div class="chip-row">
                 <span class="chip ${charging ? 'on' : ''}">${this._esc(chargeState || '未知')}</span>
@@ -513,7 +514,7 @@ class BydIdDashboardCard extends HTMLElement {
 
           <!-- ============ 右：空调与健康 ============ -->
           <section class="col">
-            <h3>空调 · Climate</h3>
+            <h3>空调</h3>
             <div class="panel">
               <div class="temp-row readonly">
                 <div class="temp-val"><span class="temp-h">🌡️ 设定温度</span><b>${setTemp}°C</b></div>
@@ -764,7 +765,7 @@ class BydIdDashboardCard extends HTMLElement {
       .car-foot{display:flex;justify-content:space-between;gap:4px;font-size:10px;opacity:.9;min-width:0}
       .car-foot span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .car-foot b{color:#fff;font-size:11px}
-      .stat3{display:flex;justify-content:space-between;text-align:center;margin-bottom:8px}
+      .stat3{display:flex;justify-content:space-around;text-align:center;margin-bottom:8px}
       .stat3 div{display:flex;flex-direction:column}
       .stat3 b{font-size:19px}
       .stat3 small{font-size:10px;opacity:.75}
