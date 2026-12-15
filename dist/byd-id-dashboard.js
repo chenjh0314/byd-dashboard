@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.0.7
+ * BYD ID Dashboard Card  v2.0.8
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.0.7';
+const CARD_VERSION = '2.0.8';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -286,6 +286,12 @@ class BydIdDashboardCard extends HTMLElement {
     const preset = ca.preset_mode;
     const swing = ca.swing_mode;
     const hvac = ca.hvac_action;
+    // hvac_action 是 HA 标准英文枚举，翻译成中文显示（保留原始值便于排查）
+    const hvacText = {
+      off: '已关闭', idle: '待机中', heating: '制热中', cooling: '制冷中',
+      fan: '送风中', drying: '除湿中', heat: '制热中', cool: '制冷中',
+      dry: '除湿中', auto: '自动', unknown: '未知'
+    }[String(hvac || '').toLowerCase()] || hvac;
     const cid = `climate.${p}_climate_control`;
 
     // 空调设置项：从实体属性读取可选值，点击展开菜单调用对应 climate 服务
@@ -466,7 +472,7 @@ class BydIdDashboardCard extends HTMLElement {
               </div>
               <div class="two-tiles">
                 ${climateTile(climateFields[2])}
-                <div class="tile"><div class="tile-h">⚙️ 运行</div><b>${this._esc(hvac || '—')}</b></div>
+                <div class="tile"><div class="tile-h">⚙️ 运行</div><b title="原始状态：${this._esc(hvac || '—')}">${this._esc(hvacText || '—')}</b></div>
               </div>
               <div class="btn-grid two">
                 <button data-action="ac_on" class="ctl cyan">❄️ 开空调</button>
