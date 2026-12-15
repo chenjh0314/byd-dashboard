@@ -1,5 +1,5 @@
 /* ============================================================
- * BYD ID Dashboard Card  v2.0.5
+ * BYD ID Dashboard Card  v2.0.6
  * 三栏车辆仪表盘（VW ID4 Dashboard 仅作布局参考，全部数据取自 BYD 真实实体）
  *
  * 核心特性：
@@ -15,7 +15,7 @@
  *   # 多车：plate: [沪A12345, 沪A67890]
  * ============================================================ */
 
-const CARD_VERSION = '2.0.5';
+const CARD_VERSION = '2.0.6';
 const SUFFIX_LICENSE = '_license_plate';
 
 class BydIdDashboardCard extends HTMLElement {
@@ -60,7 +60,7 @@ class BydIdDashboardCard extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { plate: '沪A12345', title: '我的车', map_panel: '/local/gaode_maps/www/index.html', map_coord: 'gcj02' };
+    return { plate: '沪A12345', title: '我的车', map_panel: '/local/gaode_maps/www/index.html', amap_key: '', map_zoom: 15, map_coord: 'wgs84' };
   }
 
   /* ---------- 工具 ---------- */
@@ -456,6 +456,9 @@ class BydIdDashboardCard extends HTMLElement {
         </div>
         <div class="foot">BYD ID Dashboard v${CARD_VERSION} · 车牌自动发现实体 · 数据源 byd_china</div>
       </ha-card>`;
+
+    // 静态地图失败回退：innerHTML 重建后重新绑定图片 error 事件
+    this._wireMap();
   }
 
   _remainText(p) {
@@ -502,24 +505,14 @@ class BydIdDashboardCard extends HTMLElement {
     return [lng + dLng, lat + dLat];
   }
 
-  // 高德地图面板：静态地图打点 + 点击跳转高德查看。key 由用户自己配置，代码不内置任何 key
-  _mapHtml(p) {
-    const pt = this._mapPoint(p);
-    if (!pt) return `<div class="map-empty">🗺️ 暂无车辆位置数据</div>`;
-    let { lat, lng } = pt;
-    // 墨澜地图（高德）按 GCJ-02 定位；原始 WGS-84 时才需要转换
-    const isWgs = String(this._config.map_coord || '').toLowerCase() === 'wgs84';
-    if (isWgs) [lng, lat] = this._toGcj02(lng, lat);
-    const L = lng.toFixed(6), A = lat.toFixed(6);
-
+  // 免 Key 位置卡片：车牌 + 经纬度 + 墨澜/高德跳转（静态图失败时的回退方案）
+  _mapFallbackHtml(L, A) {
     // 高德 URI 单点标注：无需 key，手机可调起高德 App；coordinate=gaode 表示已是 GCJ-02
     const amap = `https://uri.amap.com/marker?position=${L},${A}&name=${encodeURIComponent(this._currentPlate)}&src=byd-dashboard&coordinate=gaode&callnative=1`;
-    // 墨澜地图面板：车作为 device_tracker 已在图上（墨澜不支持 URL 传经纬度，只能打开面板后点设备定位）
     const panel = String(this._config.map_panel || '/local/gaode_maps/www/index.html').trim();
     const panelHtml = panel
       ? `<a class="map-btn primary" href="${this._esc(panel)}" target="_blank" rel="noopener" title="打开墨澜地图面板，车辆已作为设备显示在图上">🗺️ 打开墨澜地图</a>`
       : '';
-
     return `<div class="map-card">
       <div class="map-coord-row">
         <div class="map-pin">📍</div>
@@ -534,6 +527,51 @@ class BydIdDashboardCard extends HTMLElement {
       </div>
       <div class="map-hint">墨澜地图里点左侧设备列表中的本车即可定位</div>
     </div>`;
+  }
+
+  // 高德地图面板：有有效 Web服务 Key 显示静态地图打点，失败自动回退位置卡片。代码不内置任何 key
+  _mapHtml(p) {
+    const pt = this._mapPoint(p);
+    if (!pt) return `<div class="map-empty">🗺️ 暂无车辆位置数据</div>`;
+    let { lat, lng } = pt;
+    // 高德中国区按 GCJ-02 定位；HA 原始坐标多为 WGS-84，选 wgs84 时转换
+    const isWgs = String(this._config.map_coord || 'wgs84').toLowerCase() === 'wgs84';
+    if (isWgs) [lng, lat] = this._toGcj02(lng, lat);
+    const L = lng.toFixed(6), A = lat.toFixed(6);
+
+    const key = String(this._config.amap_key || '').trim();
+    const validKey = key && !/请在|apply|your[ _-]?key|占位|placeholder|replace|这里/i.test(key);
+    const fallback = this._mapFallbackHtml(L, A);
+
+    if (!validKey) {
+      return `<div class="map-static-wrap">${fallback}</div>`;
+    }
+
+    const zoom = Math.max(3, Math.min(18, parseInt(this._config.map_zoom, 10) || 15));
+    const url = `https://restapi.amap.com/v3/staticmap?location=${L},${A}&zoom=${zoom}&size=340*180&markers=large,0x2196F3,A:${L},${A}&key=${encodeURIComponent(key)}`;
+    // 静态图在上层，回退卡片隐藏在 .map-fallback 里；img 加载失败时由 _wireMap() 切换显示
+    return `<div class="map-static-wrap">
+      <a class="map-link" href="https://uri.amap.com/marker?position=${L},${A}&name=${encodeURIComponent(this._currentPlate)}&src=byd-dashboard&coordinate=gaode&callnative=1" target="_blank" rel="noopener" title="点击在高德地图中查看车辆位置">
+        <img class="map-static-img" src="${this._esc(url)}" alt="车辆位置地图">
+        <span class="map-tip">📍 ${A}, ${L} · 点击查看大图</span>
+      </a>
+      <div class="map-fallback" hidden>${fallback}</div>
+    </div>`;
+  }
+
+  // 静态地图加载失败时（高德错误码返回 JSON，img 触发 error）切到免 Key 位置卡片。
+  // HA 前端有 CSP，不能用内联 onerror，必须在渲染后用 addEventListener 绑定。
+  _wireMap() {
+    if (!this._root) return;
+    this._root.querySelectorAll('.map-static-img').forEach((img) => {
+      img.addEventListener('error', () => {
+        img.style.display = 'none';
+        const tip = img.parentElement && img.parentElement.querySelector('.map-tip');
+        if (tip) tip.style.display = 'none';
+        const fb = this._root.querySelector('.map-fallback');
+        if (fb) fb.hidden = false;
+      }, { once: true });
+    });
   }
 
   _style() {
@@ -593,6 +631,12 @@ class BydIdDashboardCard extends HTMLElement {
       .map-empty{height:100px;display:flex;flex-direction:column;align-items:center;justify-content:center;
         gap:6px;background:rgba(0,0,0,.16);border-radius:10px;font-size:13px;opacity:.72}
       .map-empty small{font-size:10px;opacity:.8}
+      .map-static-wrap{min-width:0;overflow:hidden}
+      .map-link{display:block;position:relative;border-radius:10px;overflow:hidden;text-decoration:none;min-height:120px}
+      .map-static-img{display:block;width:100%;height:auto;min-height:120px;border-radius:10px;background:rgba(0,0,0,.16)}
+      .map-tip{position:absolute;left:0;right:0;bottom:0;padding:4px 6px;font-size:9px;
+        color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.65));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .map-fallback[hidden]{display:none}
       .map-card{background:rgba(0,0,0,.16);border-radius:10px;padding:12px}
       .map-coord-row{display:flex;align-items:center;gap:10px;text-align:left}
       .map-pin{font-size:26px;flex:none}
@@ -682,13 +726,18 @@ class BydIdDashboardEditor extends HTMLElement {
         <label>卡片标题</label>
         <input id="title" placeholder="我的车">
         <div class="hint">三栏数据全部来自 byd_china 真实实体：能耗、门窗锁、胎压、系统健康、空调风量/循环模式、8 个远程控制。集成不提供的项不显示。</div>
+        <label>高德 Web服务 Key（可选，显示静态地图）</label>
+        <input id="amap_key" placeholder="你的高德 Web服务 Key">
+        <div class="hint">填了才会显示带车辆打点的静态地图；留空或 Key 无效时自动回退到「位置卡片 + 高德定位」，不会破图。Key 需在 console.amap.com 申请，服务平台选「Web服务」（不是 Web端 JS API）。本项目不内置任何 Key。</div>
+        <label>静态地图缩放级别（可选，默认 15）</label>
+        <input id="map_zoom" placeholder="15" type="number" min="3" max="18">
         <label>墨澜地图面板路径（可选）</label>
         <input id="map_panel" placeholder="/local/gaode_maps/www/index.html">
-        <div class="hint">车辆位置卡片会显示「打开墨澜地图」按钮，点击跳转此地址。墨澜地图里点左侧设备列表中的本车即可定位。若你的墨澜面板地址不同请改这里；留空则只显示「高德定位」按钮。</div>
+        <div class="hint">位置卡片会显示「打开墨澜地图」按钮，点击跳转此地址。墨澜地图里点左侧设备列表中的本车即可定位。若你的墨澜面板地址不同请改这里；留空则只显示「高德定位」按钮。</div>
         <label>坐标类型（可选）</label>
         <select id="map_coord">
-          <option value="gcj02">GCJ-02（默认，高德中国区）</option>
-          <option value="wgs84">WGS-84（高德定位有偏移时选此项）</option>
+          <option value="wgs84">WGS-84（默认，HA 原始坐标自动转高德坐标）</option>
+          <option value="gcj02">GCJ-02（坐标已是高德偏移坐标时选此项）</option>
         </select>
       </div>`;
       this._root.querySelector('#plate').addEventListener('input', (e) => {
@@ -698,6 +747,14 @@ class BydIdDashboardEditor extends HTMLElement {
       });
       this._root.querySelector('#title').addEventListener('input', (e) => {
         this._config.title = e.target.value;
+        this._fire();
+      });
+      this._root.querySelector('#amap_key').addEventListener('input', (e) => {
+        this._config.amap_key = e.target.value.trim();
+        this._fire();
+      });
+      this._root.querySelector('#map_zoom').addEventListener('input', (e) => {
+        this._config.map_zoom = e.target.value;
         this._fire();
       });
       this._root.querySelector('#map_panel').addEventListener('input', (e) => {
@@ -712,8 +769,10 @@ class BydIdDashboardEditor extends HTMLElement {
     const pl = this._config.plate;
     this._root.querySelector('#plate').value = Array.isArray(pl) ? pl.join(',') : (pl || '');
     this._root.querySelector('#title').value = this._config.title || '';
+    this._root.querySelector('#amap_key').value = this._config.amap_key || '';
+    this._root.querySelector('#map_zoom').value = this._config.map_zoom || '';
     this._root.querySelector('#map_panel').value = this._config.map_panel || '/local/gaode_maps/www/index.html';
-    this._root.querySelector('#map_coord').value = this._config.map_coord || 'gcj02';
+    this._root.querySelector('#map_coord').value = this._config.map_coord || 'wgs84';
   }
 
   _fire() {
