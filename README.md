@@ -1,6 +1,6 @@
-# BYD ID Dashboard Card
+# BYD Dashboard Card
 
-一个 Home Assistant 自定义仪表盘卡片。**VW ID4 Dashboard 仅作布局参考**，三栏内容全部由 BYD 真实实体驱动。
+一个 Home Assistant 自定义仪表盘卡片。
 
 **最大的特点：不用手写任何实体 ID，只要填车牌号。**
 
