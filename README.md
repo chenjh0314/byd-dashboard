@@ -1,6 +1,6 @@
 # BYD Dashboard Card
 
-一个 Home Assistant 自定义仪表盘卡片。
+一个 Home Assistant 自定义仪表盘卡片。**VW ID4 Dashboard 仅作布局参考**，三栏内容全部由 BYD 真实实体驱动。
 
 **最大的特点：不用手写任何实体 ID，只要填车牌号。**
 
@@ -16,7 +16,7 @@
 
 顶部一排状态徽章（车门/后备箱/天窗/充电/动力/数据更新）。
 
-> 首页 `byd-id-dashboard-preview.html` 是直接加载本卡片 JS + 注入真实实体快照的效果预览，与装进 HA 后完全一致（控制按钮在预览里只弹提示）。
+> 首页 `byd-dashboard-preview.html` 是直接加载本卡片 JS + 注入真实实体快照的效果预览，与装进 HA 后完全一致（控制按钮在预览里只弹提示）。
 
 ## 安装
 
@@ -24,28 +24,28 @@
 
 1. 设置 → **Marketplace** → 右上角 `⋮` → **自定义仓库**
 2. 添加本仓库地址，类别选 **Dashboard / 仪表盘卡片**
-3. 在 Marketplace 里搜 **BYD ID Dashboard** → 下载
+3. 在 Marketplace 里搜 **BYD Dashboard** → 下载
 4. 按提示重载浏览器（`Ctrl+F5`）
 
 ### 方式二：HACS
 
 1. HACS → 前端 / Frontend → `⋮` → 自定义仓库
 2. 地址填本仓库，类别选 **Dashboard / Lovelace**
-3. 搜 **BYD ID Dashboard** → 安装 → 重载浏览器
+3. 搜 **BYD Dashboard** → 安装 → 重载浏览器
 
 ### 方式三：手动安装（无 Marketplace / HACS）
 
-把 `dist/byd-id-dashboard.js` 复制到 HA 配置目录的 `www/` 下，然后在
+把 `dist/byd-dashboard.js` 复制到 HA 配置目录的 `www/` 下，然后在
 设置 → 仪表盘 → 资源 添加：
 
 ```yaml
-url: /local/byd-id-dashboard.js
+url: /local/byd-dashboard.js
 type: module
 ```
 
 ## 使用（不用写 YAML）
 
-编辑仪表盘 → 添加卡片 → 搜索 **BYD ID Dashboard** → 添加。
+编辑仪表盘 → 添加卡片 → 搜索 **BYD Dashboard** → 添加。
 
 在可视化编辑器里：
 
@@ -94,7 +94,7 @@ type: module
 YAML 示例（静态地图 + 回退）：
 
 ```yaml
-type: custom:byd-id-dashboard
+type: custom:byd-dashboard
 plate: 沪A12345
 title: 我的车
 amap_key: 你的高德Web服务Key
@@ -106,7 +106,7 @@ map_panel: /local/gaode_maps/www/index.html
 如果你更喜欢写 YAML：
 
 ```yaml
-type: custom:byd-id-dashboard
+type: custom:byd-dashboard
 plate: 沪A12345
 title: 我的车
 ```
@@ -114,7 +114,7 @@ title: 我的车
 多车：
 
 ```yaml
-type: custom:byd-id-dashboard
+type: custom:byd-dashboard
 plate:
   - 沪A12345
   - 沪A67890
@@ -137,6 +137,7 @@ v2 全部显示 BYD 真实实体，**已移除 VW 截图里那些 BYD 集成不�
 
 ## 版本
 
+- v2.1.23 — 仓库与卡片统一改名为 byd-dashboard：HACS 名称、卡片注册名（type: custom:byd-dashboard）、JS 文件名均改为新名；旧名 byd-id-dashboard 保留为兼容别名，已有配置无需立即修改。功能与 v2.1.22 一致（车辆状态图卡 + 三列 车况/控制/环境健康 + 信息卡合并）。
 - v2.1.22 — 车辆状态图卡：中列「车门·车窗·门锁」网格换成汉 EV 俯视图（车头朝上、车型图 base64 内嵌离线可用），叠加车门（前铰链朝外张开）/车窗/门锁/四轮胎压（一位小数）/后备箱/天窗真实状态，底部显示「胎压系统 正常/异常」；三列标题改为「车况 / 控制 / 环境健康」；两张信息卡合并为一张 7 行卡移到右列、删除独立胎压卡，三列高度更均衡
 - v2.1.2 — 界面标题全中文（概览/能耗/车辆位置/车身与充电/空调）；能耗区按车型自动判断纯电/混动：纯电只显示「近50km电耗 / 累计电耗」两项（去掉“近50km综合”），混动额外显示油耗；自动识别规则：车型含 DM/DM-i/PHEV/HEV/混动或油耗、油量、HEV里程>0 即为混动
 - v2.1.1 — 修复充电剩余时间只显示分钟的问题：合并 `charge_remaining_hours`（小时）与 `charge_remaining_minutes`（分钟）两个实体，显示为「6 小时 50 分」；分钟满 60 自动进位，缺一项时单独显示
