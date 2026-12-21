@@ -1,6 +1,6 @@
 {
-  "name": "BYD ID Dashboard",
-  "filename": "byd-id-dashboard.js",
+  "name": "BYD Dashboard",
+  "filename": "byd-dashboard.js",
   "render_readme": true,
   "homeassistant": "2023.1.0",
   "zip_release": false
